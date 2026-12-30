@@ -85,7 +85,7 @@ function CalendarTab({ focus }) {
   const core = CalendarCore;
   const { items, categories, error } = useCalendarData();
   const { owners: ownerData, error: ownerError } = useOwners();
-  const { ownerId: me } = useDevice();
+  const me = memberId();
   const owners = ownerData || {};
 
   const [today, setToday] = React.useState(calendarToday);
@@ -196,8 +196,8 @@ function CalendarTab({ focus }) {
           <button aria-pressed={view === 'agenda'} onClick={() => setView('agenda')}>Agenda</button>
         </div>
         <span className="cal-spacer" />
-        <button className="cal-btn icon" onClick={openDeviceSetup} aria-label="This device and notifications"
-          title="This device and notifications">
+        <button className="cal-btn icon" onClick={openDeviceSetup} aria-label="Account and notifications"
+          title="Account and notifications">
           {owners[me] ? <OwnerBadge owner={owners[me]} /> : '🔔'}
         </button>
         <button className="cal-btn icon" onClick={() => setManaging(true)} aria-label="Manage people and categories"
@@ -623,6 +623,7 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
 
 // ── People + categories ──────────────────────────────────────────────────────
 function ManageCalendar({ items, owners, categories, onClose }) {
+  const members = React.useContext(MembersContext);
   const [person, setPerson] = React.useState('');
   const [cat, setCat] = React.useState({ name: '', emoji: '', color: '#0ea5e9' });
 
@@ -668,13 +669,15 @@ function ManageCalendar({ items, owners, categories, onClose }) {
   return (
     <CalSheet label="People and categories" onClose={onClose}>
       <h2>People</h2>
+      <p className="cal-hint">People you add here can be tagged, but only those with a login get alerts.</p>
       {Object.entries(owners).map(([id, o]) => (
         <div className="cal-row" key={id}>
           <input type="color" className="cal-color" value={o.color} aria-label={`${o.name} color`}
             onChange={e => writeCalendar({ [`owners/${id}/color`]: e.target.value }).catch(() => {})} />
           <input className="cal-input" defaultValue={o.name} aria-label="Name" maxLength={30}
             onBlur={e => rename(`owners/${id}/name`, e.target.value, o.name)} />
-          <button className="cal-btn icon" onClick={() => removeOwner(id)} aria-label={`Remove ${o.name}`}>🗑️</button>
+          {!members[id] &&
+            <button className="cal-btn icon" onClick={() => removeOwner(id)} aria-label={`Remove ${o.name}`}>🗑️</button>}
         </div>
       ))}
       <form className="cal-row" onSubmit={addPerson}>

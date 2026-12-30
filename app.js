@@ -145,6 +145,7 @@ function App() {
             {tab.label}
           </button>
         ))}
+        <button className="nav-tab" onClick={openDeviceSetup} title="Account and notifications">👤  Account</button>
       </nav>
 
       {/* ── Active tab content ── */}
@@ -152,10 +153,11 @@ function App() {
         {renderTab()}
       </div>
 
-      {/* ── "Who's using this device?" (first visit) ── */}
+      {/* ── Account + notifications dialog ── */}
       <DeviceSetup />
     </div>
   );
 }
 
-ReactDOM.render(<App />, document.getElementById('root'));
+// Nothing mounts (or touches the database) until a household member signs in.
+ReactDOM.render(<AuthGate><App /></AuthGate>, document.getElementById('root'));

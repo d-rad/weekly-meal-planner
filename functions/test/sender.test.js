@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const { sendDueAlerts, ROOT } = require('../sender');
 
 // Minimal in-memory stand-in for the Realtime Database.
-function fakeDb(calendar) {
-  const data = { mealPlanner: { calendar } };
+function fakeDb(calendar, members = { amy: 'Amy', bob: 'Bob' }) {
+  const data = { mealPlanner: { calendar }, members };
   const get = (p) => p.split('/').reduce((o, k) => (o == null ? undefined : o[k]), data) ?? null;
   const set = (p, v) => {
     const keys = p.split('/'), last = keys.pop();
@@ -61,6 +61,12 @@ test('all tagged owners are notified', async () => {
   const messaging = recorder();
   await sendDueAlerts({ db: fakeDb(c), messaging, now, log });
   assert.deepEqual(messaging.sent.map(m => m.token).sort(), ['T-amy', 'T-bob']);
+});
+
+test('removed members get nothing', async () => {
+  const messaging = recorder();
+  await sendDueAlerts({ db: fakeDb(calendar(), { bob: 'Bob' }), messaging, now, log });
+  assert.equal(messaging.sent.length, 0);
 });
 
 test('a phone that switched owner follows its latest registration', async () => {

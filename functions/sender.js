@@ -43,8 +43,9 @@ function buildMessage({ id, item, date }, category, now) {
 }
 
 async function sendDueAlerts({ db, messaging, now = Date.now(), log = console }) {
-  const [items, devices, categories, sent] = await Promise.all([
+  const [items, devices, categories, sent, members] = await Promise.all([
     loadItems(db, now), read(db, 'devices'), read(db, 'categories'), read(db, 'sent'),
+    db.ref('members').get().then(s => s.val() || {}),
   ]);
 
   // One entry per push token. If a phone was registered twice (e.g. its storage
@@ -55,7 +56,8 @@ async function sendDueAlerts({ db, messaging, now = Date.now(), log = console })
     const other = byToken.get(d.token);
     if (!other || (d.lastSeen || 0) > (other.lastSeen || 0)) byToken.set(d.token, { ...d, id });
   }
-  const phones = [...byToken.values()];
+  // Removing someone from the household also stops their alerts.
+  const phones = [...byToken.values()].filter(p => members[p.ownerId]);
 
   const push = async (device, data) => {
     try {

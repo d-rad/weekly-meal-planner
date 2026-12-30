@@ -1,0 +1,20 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "members": {
+      ".read": "auth != null && root.child('members').child(auth.uid).exists()"
+    },
+    "mealPlanner": {
+      ".read": "auth != null && root.child('members').child(auth.uid).exists()",
+      ".write": "auth != null && root.child('members').child(auth.uid).exists()",
+      "calendar": {
+        "devices": {
+          "$deviceId": {
+            "ownerId": { ".validate": "newData.val() === auth.uid" }
+          }
+        }
+      }
+    }
+  }
+}
