@@ -8,10 +8,30 @@ const TABS = [
   { id: 'meals',   label: '🍽️  Meals',   title: 'Weekly Meal Planner' },
   { id: 'weather',   label: '🌤️  Weather',  title: '7-Day Forecast' },
   { id: 'grocery',   label: '🛒  Groceries', title: 'Grocery List' },
+  { id: 'calendar',  label: '📅  Calendar',  title: 'Family Calendar' },
 ];
 
 function App() {
-  const [activeTab, setActiveTab] = React.useState('meals');
+  // Tapping a notification opens "?tab=calendar&date=YYYY-MM-DD"
+  const [launch] = React.useState(() => new URLSearchParams(window.location.search));
+  const [activeTab, setActiveTab] = React.useState(
+    TABS.some(t => t.id === launch.get('tab')) ? launch.get('tab') : 'meals');
+  // A new object each time, so tapping a second alert for the same day still jumps to it
+  const [calendarFocus, setCalendarFocus] = React.useState({ date: launch.get('date') || '' });
+
+  React.useEffect(() => {
+    if (window.location.search) window.history.replaceState(null, '', window.location.pathname);
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('sw.js').catch(err => console.error('Service worker failed', err));
+    // Sent by sw.js when a notification is tapped while the app is already open
+    const onMessage = (e) => {
+      if (!e.data || e.data.type !== 'open-calendar') return;
+      setCalendarFocus({ date: e.data.date });
+      setActiveTab('calendar');
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, []);
 
   // ── Inject global nav styles once ────────────────────────────────────────
   React.useEffect(() => {
@@ -104,6 +124,7 @@ function App() {
       case 'meals':   return <MealPlanner />;
       case 'weather': return <WeatherTab />;
       case 'grocery': return <GroceryTab />;
+      case 'calendar': return <CalendarTab focus={calendarFocus} />;
       // Add cases here as you add more tabs
       default:        return <MealPlanner />;
     }
@@ -130,6 +151,9 @@ function App() {
       <div className="app-content">
         {renderTab()}
       </div>
+
+      {/* ── "Who's using this device?" (first visit) ── */}
+      <DeviceSetup />
     </div>
   );
 }
