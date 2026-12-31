@@ -11,13 +11,15 @@
 // registration in notifications.js.
 
 const DEFAULT_CATEGORIES = {
-  family:   { name: 'Family',   emoji: '👪', color: '#6366f1' },
-  work:     { name: 'Work',     emoji: '💼', color: '#64748b' },
-  school:   { name: 'School',   emoji: '🎒', color: '#f59e0b' },
-  health:   { name: 'Health',   emoji: '🩺', color: '#ef4444' },
-  chores:   { name: 'Chores',   emoji: '🧹', color: '#10b981' },
-  birthday: { name: 'Birthday', emoji: '🎂', color: '#ec4899' },
+  birthday:    { name: 'Birthday',    emoji: '🎂', color: '#ec4899' },
+  anniversary: { name: 'Anniversary', emoji: '💍', color: '#8b5cf6' },
+  work:        { name: 'Work',        emoji: '💼', color: '#64748b' },
+  home:        { name: 'Home',        emoji: '🏠', color: '#10b981' },
+  car:         { name: 'Car',         emoji: '🚗', color: '#f59e0b' },
 };
+// Bump when adding defaults above: missing ones are then added once to the
+// existing list, without bringing back any that were deleted since.
+const CATEGORY_DEFAULTS_VERSION = 2;
 const NO_CATEGORY = { name: 'Uncategorized', emoji: '', color: '#94a3b8' };
 
 const TIMED_ALERTS = [
@@ -41,6 +43,14 @@ const writeCalendar = (updates) => firebase.database().ref(CALENDAR_ROOT)
 const isRecurring = (item) => !!(item.recurrence && item.recurrence.freq);
 const categoryOf = (item, categories) => categories[item.categoryId] || NO_CATEGORY;
 
+const addDefaultCategories = async () => {
+  const versionRef = calendarRef('categoryDefaultsVersion');
+  if ((await versionRef.once('value')).val() >= CATEGORY_DEFAULTS_VERSION) return;
+  await Promise.all(Object.entries(DEFAULT_CATEGORIES).map(([id, c]) =>
+    calendarRef(`categories/${id}`).transaction(cur => (cur === null ? c : undefined))));
+  await versionRef.set(CATEGORY_DEFAULTS_VERSION);
+};
+
 function useCalendarData() {
   const [items, setItems] = React.useState(null);
   const [categories, setCategories] = React.useState({});
@@ -50,10 +60,8 @@ function useCalendarData() {
     const itemsRef = calendarRef('items');
     const catsRef = calendarRef('categories');
     const onItems = itemsRef.on('value', s => setItems(s.val() || {}), fail);
-    const onCats = catsRef.on('value', s => {
-      if (s.val()) setCategories(s.val());
-      else catsRef.transaction(cur => (cur === null ? DEFAULT_CATEGORIES : undefined)).catch(fail);
-    }, fail);
+    const onCats = catsRef.on('value', s => setCategories(s.val() || {}), fail);
+    addDefaultCategories().catch(err => console.error('Could not add default categories', err));
     return () => { itemsRef.off('value', onItems); catsRef.off('value', onCats); };
   }, []);
   return { items, categories, error };
@@ -395,6 +403,7 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
   });
   const [error, setError] = React.useState('');
   const [saving, setSaving] = React.useState(false);
+  const [addingCategory, setAddingCategory] = React.useState(false);
   const set = (patch) => setF(prev => ({ ...prev, ...patch }));
 
   const setType = (type) => set({ type, ...(id ? {} : { alerts: type === 'reminder' || f.allDay ? [0] : [30] }) });
@@ -501,6 +510,21 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
         <input className="cal-input" value={f.title} onChange={e => set({ title: e.target.value })}
           placeholder={f.type === 'event' ? 'Event title' : 'Remind me to…'} aria-label="Title" maxLength={120} />
 
+        <div className="cal-field" role="group" aria-label="Category">
+          <span>Category</span>
+          <div className="cal-people">
+            {Object.entries(categories).map(([cid, c]) => (
+              <button type="button" key={cid} className="cal-chip cat" style={{ '--c': c.color }}
+                aria-pressed={f.categoryId === cid}
+                onClick={() => set({ categoryId: f.categoryId === cid ? '' : cid })}>{c.emoji} {c.name}</button>
+            ))}
+            <button type="button" className="cal-chip dashed" aria-expanded={addingCategory}
+              onClick={() => setAddingCategory(!addingCategory)}>{addingCategory ? 'Cancel' : '+ New category'}</button>
+          </div>
+          {addingCategory && <NewCategory categories={categories}
+            onAdded={(categoryId) => { set({ categoryId }); setAddingCategory(false); }} />}
+        </div>
+
         <label className="cal-switch">
           <input type="checkbox" checked={f.allDay} onChange={e => setAllDay(e.target.checked)} /> All day
         </label>
@@ -540,14 +564,6 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
             {!Object.keys(owners).length && <span className="cal-hint">Add people with the ⚙️ button first.</span>}
           </div>
         </div>
-
-        <label className="cal-field">
-          <span>Category</span>
-          <select className="cal-input" aria-label="Category" value={f.categoryId} onChange={e => set({ categoryId: e.target.value })}>
-            <option value="">Uncategorized</option>
-            {Object.entries(categories).map(([cid, c]) => <option key={cid} value={cid}>{c.emoji} {c.name}</option>)}
-          </select>
-        </label>
 
         {!only && (
           <div className="cal-field">
@@ -625,7 +641,6 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
 function ManageCalendar({ items, owners, categories, onClose }) {
   const members = React.useContext(MembersContext);
   const [person, setPerson] = React.useState('');
-  const [cat, setCat] = React.useState({ name: '', emoji: '', color: '#0ea5e9' });
 
   const rename = (path, value, previous) => {
     const name = value.trim();
@@ -658,13 +673,6 @@ function ManageCalendar({ items, owners, categories, onClose }) {
     if (!person.trim()) return;
     addOwner(person.trim(), owners).then(() => setPerson(''), err => window.alert(`Couldn't save: ${err.message}`));
   };
-  const addCategory = (e) => {
-    e.preventDefault();
-    if (!cat.name.trim()) return;
-    writeCalendar({ [`categories/${calendarRef('categories').push().key}`]: {
-      name: cat.name.trim(), emoji: cat.emoji.trim() || '🏷️', color: cat.color,
-    } }).then(() => setCat({ ...cat, name: '', emoji: '' }), () => {});
-  };
 
   return (
     <CalSheet label="People and categories" onClose={onClose}>
@@ -694,21 +702,38 @@ function ManageCalendar({ items, owners, categories, onClose }) {
           <span className="cal-emoji">{c.emoji}</span>
           <input className="cal-input" defaultValue={c.name} aria-label="Category name" maxLength={30}
             onBlur={e => rename(`categories/${id}/name`, e.target.value, c.name)} />
-          {Object.keys(categories).length > 1 &&
-            <button className="cal-btn icon" onClick={() => removeCategory(id)} aria-label={`Delete ${c.name}`}>🗑️</button>}
+          <button className="cal-btn icon" onClick={() => removeCategory(id)} aria-label={`Delete ${c.name}`}>🗑️</button>
         </div>
       ))}
-      <form className="cal-row" onSubmit={addCategory}>
-        <input type="color" className="cal-color" value={cat.color} aria-label="New category color"
-          onChange={e => setCat({ ...cat, color: e.target.value })} />
-        <input className="cal-input emoji" value={cat.emoji} onChange={e => setCat({ ...cat, emoji: e.target.value })}
-          placeholder="🏷️" aria-label="New category emoji" maxLength={8} />
-        <input className="cal-input" value={cat.name} onChange={e => setCat({ ...cat, name: e.target.value })}
-          placeholder="Add a category" aria-label="Add a category" maxLength={30} />
-        <button className="cal-btn primary">Add</button>
-      </form>
+      <NewCategory categories={categories} />
       <div className="cal-actions"><button className="cal-btn" onClick={onClose}>Done</button></div>
     </CalSheet>
+  );
+}
+
+// Not a <form>, because it's also used inside the event form.
+function NewCategory({ categories, onAdded }) {
+  const [cat, setCat] = React.useState({ name: '', emoji: '', color: '#0ea5e9' });
+  const add = () => {
+    const name = cat.name.trim();
+    if (!name) return;
+    const existing = Object.keys(categories).find(id => categories[id].name.toLowerCase() === name.toLowerCase());
+    const id = existing || calendarRef('categories').push().key;
+    const done = () => { setCat({ ...cat, name: '', emoji: '' }); if (onAdded) onAdded(id); };
+    if (existing) { done(); return; }
+    writeCalendar({ [`categories/${id}`]: { name, emoji: cat.emoji.trim() || '🏷️', color: cat.color } }).then(done, () => {});
+  };
+  const onKeyDown = (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+  return (
+    <div className="cal-row cal-new-category" onKeyDown={onKeyDown}>
+      <input type="color" className="cal-color" value={cat.color} aria-label="New category color"
+        onChange={e => setCat({ ...cat, color: e.target.value })} />
+      <input className="cal-input emoji" value={cat.emoji} onChange={e => setCat({ ...cat, emoji: e.target.value })}
+        placeholder="🏷️" aria-label="New category emoji" maxLength={8} />
+      <input className="cal-input" value={cat.name} onChange={e => setCat({ ...cat, name: e.target.value })}
+        placeholder="Category name" aria-label="New category name" maxLength={30} />
+      <button type="button" className="cal-btn primary" onClick={add}>Add</button>
+    </div>
   );
 }
 
@@ -753,6 +778,10 @@ function CalendarStyles() {
     .cal-chip { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-height: 36px; padding: 0 12px; border: 1px solid #cbd5e1;
       border-radius: 18px; background: white; font: 500 14px sans-serif; color: #1e293b; }
     .cal-chip[aria-pressed=true] { background: #e0e7ff; border-color: #4f46e5; font-weight: 700; }
+
+    .cal-chip.cat[aria-pressed=true] { background: white; border-color: var(--c); box-shadow: inset 0 0 0 2px var(--c); }
+    .cal-chip.dashed { border-style: dashed; color: #4f46e5; }
+    .cal-field .cal-new-category { margin-top: 8px; }
 
     .cal-panel { background: white; border-radius: 14px; padding: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
     .cal-panel h3 { margin: 6px 0 8px; font-size: 16px; }
