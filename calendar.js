@@ -54,6 +54,10 @@ const addDefaultCategories = async () => {
   await versionRef.set(CATEGORY_DEFAULTS_VERSION);
 };
 
+// Firebase returns entries in key order, which puts newly added ones first.
+const sortByName = (entries) => Object.fromEntries(Object.entries(entries)
+  .sort(([, a], [, b]) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })));
+
 function useCalendarData() {
   const [items, setItems] = React.useState(null);
   const [categories, setCategories] = React.useState({});
@@ -63,7 +67,7 @@ function useCalendarData() {
     const itemsRef = calendarRef('items');
     const catsRef = calendarRef('categories');
     const onItems = itemsRef.on('value', s => setItems(s.val() || {}), fail);
-    const onCats = catsRef.on('value', s => setCategories(s.val() || {}), fail);
+    const onCats = catsRef.on('value', s => setCategories(sortByName(s.val() || {})), fail);
     addDefaultCategories().catch(err => console.error('Could not add default categories', err));
     return () => { itemsRef.off('value', onItems); catsRef.off('value', onCats); };
   }, []);
