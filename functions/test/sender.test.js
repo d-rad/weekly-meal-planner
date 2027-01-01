@@ -63,6 +63,15 @@ test('all tagged owners are notified', async () => {
   assert.deepEqual(messaging.sent.map(m => m.token).sort(), ['T-amy', 'T-bob']);
 });
 
+test('follow-ups say the task is still open', async () => {
+  const messaging = recorder();
+  const c = calendar({ items: { oil: { type: 'task', title: 'Oil change', startDate: '2026-07-06', startTime: '15:50',
+    timeZone: 'America/Chicago', owners: { amy: true }, nag: 'daily' } } });
+  await sendDueAlerts({ db: fakeDb(c), messaging, now, log });
+  assert.deepEqual(messaging.sent.map(m => [m.token, m.data.title, m.data.body]),
+    [['T-amy', '✅ Oil change', 'Not done yet · Due Mon, Jul 6 at 3:50 PM']]);
+});
+
 test('removed members get nothing', async () => {
   const messaging = recorder();
   await sendDueAlerts({ db: fakeDb(calendar(), { bob: 'Bob' }), messaging, now, log });

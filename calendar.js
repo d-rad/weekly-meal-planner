@@ -1,11 +1,12 @@
 // ── CalendarTab ──────────────────────────────────────────────────────────────
-// Events, reminders and recurring schedules, stored in Firebase under
+// Events, tasks and recurring schedules, stored in Firebase under
 //   mealPlanner/calendar/items/{id} = {
-//     type: 'event' | 'reminder', title, notes, location, categoryId,
+//     type: 'event' | 'task' (older items: 'reminder'), title, notes, location, categoryId,
 //     owners: { ownerId: true }, allDay, startDate, startTime, endDate, endTime,
 //     timeZone, recurrence, alerts: [minutes before],
+//     nag: 'hourly' | 'daily' | 'weekly'   (tasks: keep alerting until done)
 //     exceptions: { date: true }   (occurrences removed from a series)
-//     done: { date: true }         (completed reminders, per occurrence)
+//     done: { date: true }         (completed tasks, per occurrence)
 //   }
 // Recurrence maths lives in functions/calendarCore.js; device identity and push
 // registration in notifications.js.
@@ -29,6 +30,8 @@ const TIMED_ALERTS = [
 const ALL_DAY_ALERTS = [
   [0, 'Same day'], [1440, '1 day before'], [2880, '2 days before'], [10080, '1 week before'],
 ];
+const NAG_OPTIONS = [['', 'Off'], ['hourly', 'Every hour'], ['daily', 'Every day'], ['weekly', 'Every week']];
+const DOUBLE_TAP_MS = 400;
 const AGENDA_DAYS = 60;
 const OVERDUE_DAYS = 14;
 
@@ -80,7 +83,7 @@ const expandItems = (items, from, to) => {
 const timeLabel = ({ item, date, endDate }, day) => {
   const f = CalendarCore.formatTime;
   if (item.allDay || !item.startTime) return 'All day';
-  if (item.type === 'reminder') return f(item.startTime);
+  if (CalendarCore.isTask(item)) return f(item.startTime);
   if (date === endDate) return item.endTime && item.endTime !== item.startTime
     ? `${f(item.startTime)} – ${f(item.endTime)}` : f(item.startTime);
   if (day === date) return `From ${f(item.startTime)}`;
@@ -140,10 +143,31 @@ function CalendarTab({ focus }) {
     setSelected(today.startsWith(next) ? today : `${next}-01`);
   };
 
-  const newItem = () => setEditing({ item: {
-    type: 'event', title: '', startDate: view === 'month' ? selected : today, startTime: '09:00', endTime: '10:00',
+  const newItem = (startDate) => setEditing({ item: {
+    type: 'event', title: '', startDate, startTime: '09:00', endTime: '10:00',
     owners: owners[me] ? { [me]: true } : {}, alerts: [30], timeZone: deviceTimeZone(),
   } });
+
+  // A repeating item first needs to know: just this one, or the series?
+  const quickEdit = ({ id, item, date }) => {
+    if (!isRecurring(item)) { setDetail(null); setEditing({ id, item, only: null }); }
+    else setDetail({ id, date, chooseEdit: true });
+  };
+
+  // Double-click/double-tap on a day: edit the item under the pointer, or add a
+  // new one. Timed by hand because iPhones don't reliably send dblclick events.
+  const lastTap = React.useRef({ day: '', at: 0 });
+  const tapDay = (day, event) => {
+    setSelected(day);
+    const now = Date.now();
+    const isDouble = lastTap.current.day === day && now - lastTap.current.at < DOUBLE_TAP_MS;
+    lastTap.current = isDouble ? { day: '', at: 0 } : { day, at: now };
+    // detail === 0 is a keyboard press, which should never count as a double-click
+    if (!isDouble || event.detail === 0) return;
+    const mark = event.target.closest('.cal-mark');
+    const occ = mark && onDay(day).find(o => `${o.id}-${o.date}` === mark.dataset.occ);
+    if (occ) quickEdit(occ); else newItem(day);
+  };
 
   const toggleDone = ({ id, item, date }) =>
     writeCalendar({ [`items/${id}/done/${date}`]: item.done && item.done[date] ? null : true });
@@ -162,8 +186,15 @@ function CalendarTab({ focus }) {
   );
 
   const renderAgenda = () => {
-    const overdue = expandItems(visible, core.addDays(today, -OVERDUE_DAYS), core.addDays(today, -1))
-      .filter(o => o.item.type === 'reminder' && !(o.item.done && o.item.done[o.date]));
+    // Recent unfinished tasks, plus each task's newest past due date however old
+    // it is, so anything still sending follow-ups can always be found here.
+    const yesterday = core.addDays(today, -1), recent = core.addDays(today, -OVERDUE_DAYS);
+    const tasks = Object.fromEntries(Object.entries(visible).filter(([, item]) => core.isTask(item)));
+    const older = Object.entries(tasks).map(([id, item]) => ({ id, item, date: core.latestDate(item, yesterday) }))
+      .filter(o => o.date && o.date < recent && !(o.item.exceptions && o.item.exceptions[o.date]))
+      .map(o => ({ ...o, endDate: o.date })).sort((a, b) => a.date.localeCompare(b.date));
+    const overdue = [...older, ...expandItems(tasks, recent, yesterday)]
+      .filter(o => !(o.item.done && o.item.done[o.date]));
     const groups = new Map();
     expandItems(visible, today, core.addDays(today, agendaDays)).forEach(o => {
       const day = o.date < today ? today : o.date;
@@ -210,7 +241,7 @@ function CalendarTab({ focus }) {
         </button>
         <button className="cal-btn icon" onClick={() => setManaging(true)} aria-label="Manage people and categories"
           title="Manage people and categories">⚙️</button>
-        <button className="cal-btn primary" onClick={newItem}>+ New</button>
+        <button className="cal-btn primary" onClick={() => newItem(view === 'month' ? selected : today)}>+ New</button>
       </header>
 
       <div className="cal-filters">
@@ -244,14 +275,14 @@ function CalendarTab({ focus }) {
                 const cls = ['cal-day', !day.startsWith(month) && 'other', day === today && 'today',
                   day === selected && 'selected'].filter(Boolean).join(' ');
                 return (
-                  <button key={day} className={cls} onClick={() => setSelected(day)} aria-pressed={day === selected}
+                  <button key={day} className={cls} onClick={e => tapDay(day, e)} aria-pressed={day === selected}
                     aria-label={`${core.formatDate(day)}, ${list.length} item${list.length === 1 ? '' : 's'}`}>
                     <span className="cal-num">{core.parts(day).d}</span>
                     <span className="cal-marks">
                       {list.slice(0, 3).map(o => {
                         const done = o.item.done && o.item.done[o.date];
                         return (
-                          <span key={`${o.id}-${o.date}`} className={`cal-mark${done ? ' done' : ''}`}
+                          <span key={`${o.id}-${o.date}`} data-occ={`${o.id}-${o.date}`} title={o.item.title} className={`cal-mark${done ? ' done' : ''}`}
                             style={{ '--c': categoryOf(o.item, categories).color }}><i>{o.item.title}</i></span>
                         );
                       })}
@@ -269,15 +300,26 @@ function CalendarTab({ focus }) {
         </div>
       )}
 
-      {opened && !editing && (
+      {opened && !editing && detail.chooseEdit && (
+        <CalSheet label="Edit repeating item" onClose={() => setDetail(null)}>
+          <h2>Edit “{opened.title}”</h2>
+          <div className="cal-stack">
+            <button className="cal-btn" onClick={() => setEditing({ id: detail.id, item: opened, only: detail.date })}>Only {core.formatDate(detail.date, today)}</button>
+            <button className="cal-btn" onClick={() => setEditing({ id: detail.id, item: opened, only: null })}>The whole series</button>
+            <button className="cal-btn" onClick={() => setDetail(null)}>Cancel</button>
+          </div>
+        </CalSheet>
+      )}
+      {opened && !editing && !detail.chooseEdit && (
         <ItemDetail id={detail.id} item={opened} date={detail.date} owners={owners} categories={categories} today={today}
           onClose={() => setDetail(null)}
+          onDoubleTap={() => quickEdit({ id: detail.id, item: opened, date: detail.date })}
           onToggle={() => toggleDone({ id: detail.id, item: opened, date: detail.date })}
           onEdit={(only) => setEditing({ id: detail.id, item: opened, only: only ? detail.date : null })} />
       )}
       {editing && (
         <ItemEditor {...editing} latest={editing.id && items[editing.id]} owners={owners} categories={categories}
-          onClose={() => setEditing(null)}
+          onClose={() => { setEditing(null); if (detail && detail.chooseEdit) setDetail(null); }}
           onSaved={(date) => { setEditing(null); setDetail(null); if (date) goTo(date); }} />
       )}
       {managing && (
@@ -293,7 +335,7 @@ function OccurrenceRow({ occ, day, owners, categories, onOpen, onToggle }) {
   const cat = categoryOf(item, categories);
   return (
     <div className={`cal-item${done ? ' done' : ''}`} style={{ borderLeftColor: cat.color }}>
-      {item.type === 'reminder' && (
+      {CalendarCore.isTask(item) && (
         <label className="cal-check"><input type="checkbox" checked={done} onChange={onToggle}
           aria-label={`Mark ${item.title} done`} /></label>
       )}
@@ -309,7 +351,7 @@ function OccurrenceRow({ occ, day, owners, categories, onOpen, onToggle }) {
 }
 
 // ── Details + delete ─────────────────────────────────────────────────────────
-function ItemDetail({ id, item, date, owners, categories, today, onClose, onToggle, onEdit }) {
+function ItemDetail({ id, item, date, owners, categories, today, onClose, onDoubleTap, onToggle, onEdit }) {
   const core = CalendarCore;
   const [deleting, setDeleting] = React.useState(false);
   const recurring = isRecurring(item);
@@ -317,7 +359,7 @@ function ItemDetail({ id, item, date, owners, categories, today, onClose, onTogg
   const cat = categoryOf(item, categories);
   const done = !!(item.done && item.done[date]);
   const options = item.allDay ? ALL_DAY_ALERTS : TIMED_ALERTS;
-  const alerts = Object.values(item.alerts || {}).map(v => (options.find(o => o[0] === v) || [v, `${v} min`])[1]);
+  const alerts = Object.values(item.alerts || {}).map(v => v === 0 && !item.allDay && core.isTask(item) ? 'When due' : (options.find(o => o[0] === v) || [v, `${v} min`])[1]);
 
   const when = date === endDate
     ? `${core.formatDate(date, today)}, ${timeLabel({ item, date, endDate }, date)}`
@@ -333,7 +375,7 @@ function ItemDetail({ id, item, date, owners, categories, today, onClose, onTogg
   });
 
   return (
-    <CalSheet label={item.title} onClose={onClose}>
+    <CalSheet label={item.title} onClose={onClose} onDoubleTap={onDoubleTap}>
       <h2>{cat.emoji} {item.title}</h2>
       <p>{when}</p>
       {item.timeZone && item.timeZone !== deviceTimeZone() && !item.allDay &&
@@ -341,6 +383,8 @@ function ItemDetail({ id, item, date, owners, categories, today, onClose, onTogg
       {recurring && <p>🔁 {core.describeRecurrence(item)}</p>}
       {item.location && <p>📍 {item.location}</p>}
       <p>🔔 {alerts.length ? alerts.join(', ') : 'No alerts'}</p>
+      {core.isTask(item) && item.nag &&
+        <p>⏳ Follows up {(NAG_OPTIONS.find(o => o[0] === item.nag) || ['', item.nag])[1].toLowerCase()} until it's done</p>}
       <p>🏷️ {cat.name}</p>
       <div className="cal-people">
         {Object.keys(item.owners || {}).filter(o => owners[o]).map(o => (
@@ -359,7 +403,7 @@ function ItemDetail({ id, item, date, owners, categories, today, onClose, onTogg
         </div>
       ) : (
         <div className="cal-stack">
-          {item.type === 'reminder' &&
+          {core.isTask(item) &&
             <button className="cal-btn primary" onClick={onToggle}>{done ? 'Mark not done' : '✓ Mark done'}</button>}
           {recurring && <button className="cal-btn" onClick={() => onEdit(true)}>Edit only this one</button>}
           <button className="cal-btn" onClick={() => onEdit(false)}>{recurring ? 'Edit the whole series' : 'Edit'}</button>
@@ -380,7 +424,8 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
     const startDate = only || item.startDate;
     const r = (!only && item.recurrence) || {};
     return {
-      type: item.type || 'event',
+      type: core.isTask(item) ? 'task' : 'event',
+      nag: item.nag || '',
       title: item.title || '',
       allDay: !!item.allDay,
       startDate,
@@ -406,8 +451,8 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
   const [addingCategory, setAddingCategory] = React.useState(false);
   const set = (patch) => setF(prev => ({ ...prev, ...patch }));
 
-  const setType = (type) => set({ type, ...(id ? {} : { alerts: type === 'reminder' || f.allDay ? [0] : [30] }) });
-  const setAllDay = (allDay) => set({ allDay, alerts: allDay || f.type === 'reminder' ? [0] : [30] });
+  const setType = (type) => set({ type, ...(id ? {} : { alerts: type === 'task' || f.allDay ? [0] : [30] }) });
+  const setAllDay = (allDay) => set({ allDay, alerts: allDay || f.type === 'task' ? [0] : [30] });
 
   // Moving the start keeps the length, like most calendar apps.
   const setStartDate = (startDate) => {
@@ -477,6 +522,7 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
       location: isEvent ? f.location.trim() || null : null,
       notes: f.notes.trim() || null,
       alerts: f.alerts,
+      nag: isEvent ? null : f.nag || null,
       recurrence,
     };
     const newId = calendarRef('items').push().key;
@@ -505,10 +551,10 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
         <h2>{only ? 'Edit only this one' : id ? (isRecurring(item) ? 'Edit the whole series' : 'Edit') : 'New'}</h2>
         <div className="cal-segment wide">
           <button type="button" aria-pressed={f.type === 'event'} onClick={() => setType('event')}>📅 Event</button>
-          <button type="button" aria-pressed={f.type === 'reminder'} onClick={() => setType('reminder')}>⏰ Reminder</button>
+          <button type="button" aria-pressed={f.type === 'task'} onClick={() => setType('task')}>✅ Task</button>
         </div>
         <input className="cal-input" value={f.title} onChange={e => set({ title: e.target.value })}
-          placeholder={f.type === 'event' ? 'Event title' : 'Remind me to…'} aria-label="Title" maxLength={120} />
+          placeholder={f.type === 'event' ? 'Event title' : 'What needs doing?'} aria-label="Title" maxLength={120} />
 
         <div className="cal-field" role="group" aria-label="Category">
           <span>Category</span>
@@ -529,7 +575,7 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
           <input type="checkbox" checked={f.allDay} onChange={e => setAllDay(e.target.checked)} /> All day
         </label>
         <div className="cal-field">
-          <span>{f.type === 'event' ? 'Starts' : 'When'}</span>
+          <span>{f.type === 'event' ? 'Starts' : 'Due'}</span>
           <div className="cal-row">
             <input className="cal-input" type="date" aria-label="Start date" value={f.startDate} onChange={e => setStartDate(e.target.value)} />
             {!f.allDay && <input className="cal-input" type="time" aria-label="Start time" value={f.startTime} onChange={e => setStartTime(e.target.value)} />}
@@ -613,14 +659,28 @@ function ItemEditor({ id, item, only, latest, owners, categories, onClose, onSav
         )}
 
         <div className="cal-field">
-          <span>Alerts {f.allDay ? '(at 9:00 AM)' : '(before start)'}</span>
+          <span>Alerts {f.allDay ? '(at 9:00 AM)' : f.type === 'task' ? '(before it\'s due)' : '(before start)'}</span>
           <div className="cal-people">
             {(f.allDay ? ALL_DAY_ALERTS : TIMED_ALERTS).map(([v, label]) => (
               <button type="button" key={v} className="cal-chip" aria-pressed={f.alerts.includes(v)}
-                onClick={() => set({ alerts: toggle(f.alerts, v) })}>{label}</button>
+                onClick={() => set({ alerts: toggle(f.alerts, v) })}>{v === 0 && !f.allDay && f.type === 'task' ? 'When due' : label}</button>
             ))}
           </div>
         </div>
+
+        {f.type === 'task' && (
+          <div className="cal-field" role="group" aria-label="Keep reminding until done">
+            <span>Keep reminding until done</span>
+            <div className="cal-people">
+              {NAG_OPTIONS.map(([v, label]) => (
+                <button type="button" key={v} className="cal-chip" aria-pressed={f.nag === v}
+                  onClick={() => set({ nag: v })}>{label}</button>
+              ))}
+            </div>
+            {f.nag && <p className="cal-hint">Starts when it's due and stops when it's marked done.
+              {f.nag === 'hourly' && ' Pauses from 10 PM to 7 AM.'}</p>}
+          </div>
+        )}
 
         {f.type === 'event' && <input className="cal-input" value={f.location} aria-label="Location"
           onChange={e => set({ location: e.target.value })} placeholder="Location (optional)" />}
@@ -696,10 +756,11 @@ function ManageCalendar({ items, owners, categories, onClose }) {
 
       <h2>Categories</h2>
       {Object.entries(categories).map(([id, c]) => (
-        <div className="cal-row" key={id}>
+        <div className="cal-row wrap" key={id}>
           <input type="color" className="cal-color" value={c.color} aria-label={`${c.name} color`}
             onChange={e => writeCalendar({ [`categories/${id}/color`]: e.target.value }).catch(() => {})} />
-          <span className="cal-emoji">{c.emoji}</span>
+          <EmojiPicker value={c.emoji} label={`${c.name} emoji`}
+            onChange={emoji => writeCalendar({ [`categories/${id}/emoji`]: emoji }).catch(() => {})} />
           <input className="cal-input" defaultValue={c.name} aria-label="Category name" maxLength={30}
             onBlur={e => rename(`categories/${id}/name`, e.target.value, c.name)} />
           <button className="cal-btn icon" onClick={() => removeCategory(id)} aria-label={`Delete ${c.name}`}>🗑️</button>
@@ -711,40 +772,95 @@ function ManageCalendar({ items, owners, categories, onClose }) {
   );
 }
 
+const DEFAULT_EMOJI = '🏷️';
+const EMOJI_GROUPS = [
+  ['Celebrations', '🎂 🎉 🎁 🎈 💍 ❤️ 🥂 🎄 🎃 🦃 🐣 🎆 🎓 👶'],
+  ['People', '👪 👩 👨 👧 👦 👵 👴 🧑‍🤝‍🧑 🙏 🗳️'],
+  ['Home', '🏠 🧹 🧺 🗑️ 🛠️ 🔧 💡 🚿 🛋️ 🛏️ 🌱 🌳 📦 🔑'],
+  ['Car and travel', '🚗 ⛽ 🛞 🚌 🚲 ✈️ 🧳 🏖️ 🏕️ 🗺️ 🏨 🚆'],
+  ['Work, school, money', '💼 💻 📞 ✉️ 📝 📚 🎒 🏫 💰 💳 🧾 📈'],
+  ['Health', '🩺 🦷 💊 👓 🏥 🧠 🏋️ 🏃 🧘 💇 💅 😴'],
+  ['Pets', '🐶 🐱 🐾 🐟 🐦 🐰 🐴 🦎'],
+  ['Food', '🍽️ 🍕 🍔 ☕ 🛒 🍳 🍷 🍺 🥗 🍰'],
+  ['Fun and sports', '⚽ 🏈 🏀 ⚾ 🎾 ⛳ 🏊 🎣 🎮 🎬 🎵 🎨 🎭 📷'],
+  ['Symbols', '🏷️ ⭐ 🔥 ⚠️ ❗ ✅ 📅 ⏰ 📌 🔔 ☀️ ❄️'],
+].map(([name, list]) => [name, list.split(' ')]);
+
+// A button that opens a grid of emojis below the row it sits in.
+function EmojiPicker({ value, label, onChange }) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <React.Fragment>
+      <button type="button" className="cal-btn cal-emoji" aria-label={label} aria-expanded={open}
+        onClick={() => setOpen(!open)}>{value} <small>▾</small></button>
+      {open && (
+        <div className="cal-emoji-panel">
+          {EMOJI_GROUPS.map(([name, list]) => (
+            <div key={name} role="group" aria-label={name}>
+              <span className="cal-sub">{name}</span>
+              <div className="cal-emoji-grid">
+                {list.map(e => (
+                  <button type="button" key={e} aria-label={e} aria-pressed={e === value}
+                    onClick={() => { onChange(e); setOpen(false); }}>{e}</button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </React.Fragment>
+  );
+}
+
 // Not a <form>, because it's also used inside the event form.
 function NewCategory({ categories, onAdded }) {
-  const [cat, setCat] = React.useState({ name: '', emoji: '', color: '#0ea5e9' });
+  const [cat, setCat] = React.useState({ name: '', emoji: DEFAULT_EMOJI, color: '#0ea5e9' });
   const add = () => {
     const name = cat.name.trim();
     if (!name) return;
     const existing = Object.keys(categories).find(id => categories[id].name.toLowerCase() === name.toLowerCase());
     const id = existing || calendarRef('categories').push().key;
-    const done = () => { setCat({ ...cat, name: '', emoji: '' }); if (onAdded) onAdded(id); };
+    const done = () => { setCat({ ...cat, name: '', emoji: DEFAULT_EMOJI }); if (onAdded) onAdded(id); };
     if (existing) { done(); return; }
-    writeCalendar({ [`categories/${id}`]: { name, emoji: cat.emoji.trim() || '🏷️', color: cat.color } }).then(done, () => {});
+    writeCalendar({ [`categories/${id}`]: { name, emoji: cat.emoji, color: cat.color } }).then(done, () => {});
   };
   const onKeyDown = (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
   return (
-    <div className="cal-row cal-new-category" onKeyDown={onKeyDown}>
+    <div className="cal-row wrap cal-new-category">
       <input type="color" className="cal-color" value={cat.color} aria-label="New category color"
         onChange={e => setCat({ ...cat, color: e.target.value })} />
-      <input className="cal-input emoji" value={cat.emoji} onChange={e => setCat({ ...cat, emoji: e.target.value })}
-        placeholder="🏷️" aria-label="New category emoji" maxLength={8} />
+      <EmojiPicker value={cat.emoji} label="New category emoji" onChange={emoji => setCat({ ...cat, emoji })} />
       <input className="cal-input" value={cat.name} onChange={e => setCat({ ...cat, name: e.target.value })}
-        placeholder="Category name" aria-label="New category name" maxLength={30} />
+        onKeyDown={onKeyDown} placeholder="Category name" aria-label="New category name" maxLength={30} />
       <button type="button" className="cal-btn primary" onClick={add}>Add</button>
     </div>
   );
 }
 
-function CalSheet({ label, onClose, children }) {
+function CalSheet({ label, onClose, onDoubleTap, children }) {
   React.useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape') onClose(); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   });
+  // The second click of a double-click lands on the sheet the first one opened.
+  // Swallow it here so it can't close the sheet or press a button inside it.
+  const openedAt = React.useRef(Date.now());
+  const secondClick = React.useRef(false);
+  const onDownCapture = (e) => {
+    secondClick.current = !!onDoubleTap && Date.now() - openedAt.current < DOUBLE_TAP_MS;
+    if (secondClick.current) { e.stopPropagation(); e.preventDefault(); }
+  };
+  const onClickCapture = (e) => {
+    if (!secondClick.current) return;
+    secondClick.current = false;
+    e.stopPropagation();
+    e.preventDefault();
+    onDoubleTap();
+  };
   return (
-    <div className="cal-overlay" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="cal-overlay" onMouseDownCapture={onDownCapture} onClickCapture={onClickCapture}
+      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="cal-sheet" role="dialog" aria-modal="true" aria-label={label}>{children}</div>
     </div>
   );
@@ -795,6 +911,9 @@ function CalendarStyles() {
     .cal-dow { text-align: center; font-size: 12px; font-weight: 600; color: #64748b; padding: 4px 0; }
     .cal-day { display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 50px; min-width: 0; padding: 4px 2px;
       border: 1px solid transparent; border-radius: 10px; background: none; }
+    /* lets a double-tap through instead of zooming the page */
+    .cal-day, .cal-item-main, .cal-overlay { touch-action: manipulation; }
+    .cal-day { user-select: none; -webkit-user-select: none; }
     .cal-day.other { opacity: 0.4; }
     .cal-day.selected { background: #eef2ff; border-color: #4f46e5; }
     .cal-num { font-size: 15px; width: 26px; line-height: 26px; text-align: center; border-radius: 13px; }
@@ -844,9 +963,15 @@ function CalendarStyles() {
       background: white; color: #1e293b; }
     .cal-input[type=date], .cal-input[type=time] { -webkit-appearance: none; appearance: none; }
     .cal-input.num { width: 72px; }
-    .cal-input.emoji { width: 56px; flex-shrink: 0; text-align: center; }
     .cal-color { width: 40px; height: 40px; padding: 2px; border: 1px solid #cbd5e1; border-radius: 10px; background: white; flex-shrink: 0; }
-    .cal-emoji { width: 24px; text-align: center; }
+    .cal-row.wrap { flex-wrap: wrap; }
+    .cal-row.wrap .cal-input { flex: 1 1 0; width: 0; }
+    .cal-emoji { padding: 0 8px; font-size: 20px; }
+    .cal-emoji small { font-size: 12px; color: #64748b; }
+    .cal-emoji-panel { order: 1; flex: 0 0 100%; max-height: 240px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 10px; padding: 8px; }
+    .cal-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); margin-bottom: 6px; }
+    .cal-emoji-grid button { border: 0; background: none; border-radius: 8px; height: 42px; padding: 0; font-size: 24px; }
+    .cal-emoji-grid button:hover, .cal-emoji-grid button[aria-pressed=true] { background: #e0e7ff; }
     .cal-field { display: block; margin: 12px 0; }
     .cal-field > span { display: block; font-size: 13px; font-weight: 600; color: #475569; margin-bottom: 5px; }
     .cal-switch, .cal-inline { display: flex; align-items: center; gap: 8px; }

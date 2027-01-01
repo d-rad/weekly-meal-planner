@@ -14,6 +14,8 @@
   const DEFAULT_TZ = 'America/Chicago';
   // All-day items have no start time, so their alerts count back from 9 AM.
   const ALL_DAY_ALERT_TIME = '09:00';
+  // Hourly follow-ups pause overnight (from 10 PM until 7 AM).
+  const QUIET_FROM = '22:00', QUIET_UNTIL = '07:00';
 
   // ── Date helpers ("day number" = whole days since 1970-01-01) ──────────────
   const pad = (n) => String(n).padStart(2, '0');
@@ -103,6 +105,15 @@
     return out;
   }
 
+  // 'reminder' is what tasks were called before; older items still have it.
+  const isTask = (item) => item.type === 'task' || item.type === 'reminder';
+
+  // The newest date of an item on or before `date`, including removed ones.
+  const latestDate = (item, date) => {
+    const last = occurrencesBetween({ ...item, exceptions: null, endDate: null }, '0000-01-01', date).pop();
+    return last ? last.date : null;
+  };
+
   // ── Time zones ─────────────────────────────────────────────────────────────
   function wallClock(ms, timeZone) {
     const p = {};
@@ -136,7 +147,8 @@
   function itemAlerts(id, item, now, lookbackMs) {
     const due = [];
     const alerts = Object.values((item && item.alerts) || {}).map(Number).filter(Number.isFinite);
-    if (!alerts.length) return due;
+    const nag = isTask(item) ? item.nag : null;
+    if (!alerts.length && !nag) return due;
     const tz = item.timeZone || DEFAULT_TZ;
     const time = item.allDay ? ALL_DAY_ALERT_TIME : (item.startTime || ALL_DAY_ALERT_TIME);
     const from = addDays(wallClock(now - lookbackMs, tz).date, -1);
@@ -149,7 +161,39 @@
         if (fireAt > now - lookbackMs && fireAt <= now) due.push({ id, item, date: occ.date, fireAt });
       }
     }
+    if (nag) {
+      // An "at due time" alert and the first follow-up are the same push.
+      const taken = new Set(due.map(d => d.fireAt));
+      due.push(...followUps(id, item, time, tz, now, lookbackMs).filter(d => !taken.has(d.fireAt)));
+    }
     return due;
+  }
+
+  // Follow-ups for an unfinished task: item.nag = 'hourly' | 'daily' | 'weekly',
+  // counted from when it was due. In a repeating task only the newest due date
+  // is followed up, so missed ones don't pile up into several pushes at once.
+  function followUps(id, item, time, tz, now, lookbackMs) {
+    const today = wallClock(now, tz).date;
+    let date = latestDate(item, today);
+    if (date && zonedToUtc(date, time, tz) > now) date = latestDate(item, addDays(date, -1));
+    if (!date || (item.done && item.done[date]) || (item.exceptions && item.exceptions[date])) return [];
+
+    const startsAt = zonedToUtc(date, time, tz);
+    const times = [];
+    if (item.nag === 'hourly') {
+      const at = startsAt + Math.floor((now - startsAt) / 3600000) * 3600000;
+      const clock = wallClock(at, tz).time;
+      if (at === startsAt || (clock >= QUIET_UNTIL && clock < QUIET_FROM)) times.push(at);
+    } else if (item.nag === 'daily' || item.nag === 'weekly') {
+      const step = item.nag === 'daily' ? 1 : 7;
+      // Yesterday too, in case the look-back window spans midnight.
+      for (const day of [addDays(today, -1), today]) {
+        const n = toDay(day) - toDay(date);
+        if (n >= 0 && n % step === 0) times.push(zonedToUtc(day, time, tz));
+      }
+    }
+    return times.filter(at => at > now - lookbackMs && at <= now)
+      .map(fireAt => ({ id, item, date, fireAt, followUp: fireAt > startsAt }));
   }
 
   // ── Labels ─────────────────────────────────────────────────────────────────
@@ -192,7 +236,7 @@
   }
 
   return {
-    DEFAULT_TZ, WEEKDAYS, MONTHS, ymd, parts, addDays, weekday, daysInMonth, spanDays,
+    DEFAULT_TZ, isTask, latestDate, WEEKDAYS, MONTHS, ymd, parts, addDays, weekday, daysInMonth, spanDays,
     occurrencesBetween, wallClock, zonedToUtc, dueAlerts,
     formatTime, formatDate, describeMonthlyWeekday, describeRecurrence,
   };

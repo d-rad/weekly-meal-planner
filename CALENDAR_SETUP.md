@@ -89,6 +89,9 @@ Home Screen app doesn't share storage with Safari, so you sign in once more ther
 - People added with the calendar's ⚙️ button (kids, say) can be tagged but have no
   login, so tag Madison or David too if someone should be alerted.
 - Alerts are checked once a minute, so they can be up to about a minute late.
+- Unfinished tasks can follow up hourly, daily or weekly until they're marked done.
+  Hourly follow-ups pause from 10 PM to 7 AM (`QUIET_FROM` / `QUIET_UNTIL` in
+  `functions/calendarCore.js`).
 - All-day items alert at 9:00 AM (`ALL_DAY_ALERT_TIME` in `functions/calendarCore.js`).
 - `functions/calendarCore.js` is used by both the website and the function. After
   changing it, push the site **and** redeploy the function.
