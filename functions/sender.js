@@ -28,14 +28,14 @@ async function loadItems(db, now) {
   return cache.items;
 }
 
-function buildMessage({ id, item, date }, category, now) {
+function buildMessage({ id, item, date, followUp }, category, now) {
   const today = core.wallClock(now, item.timeZone || core.DEFAULT_TZ).date;
   const when = core.formatDate(date, today) +
     (item.allDay || !item.startTime ? '' : ` at ${core.formatTime(item.startTime)}`);
-  const icon = (category && category.emoji) || (item.type === 'reminder' ? '⏰' : '📅');
+  const icon = (category && category.emoji) || (core.isTask(item) ? '✅' : '📅');
   return {
     title: `${icon} ${item.title || 'Untitled'}`,
-    body: [when, item.location].filter(Boolean).join(' · '),
+    body: [followUp ? `Not done yet · Due ${when.replace("Today", "today")}` : when, item.location].filter(Boolean).join(' · '),
     tag: `${id}_${date}`,
     date,
     itemId: id,

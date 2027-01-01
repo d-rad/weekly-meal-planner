@@ -176,7 +176,7 @@ function DeviceSetup() {
         )}
         {status === 'default' && (
           <React.Fragment>
-            <p className="cal-hint">Get alerts for events and reminders you're tagged in.</p>
+            <p className="cal-hint">Get alerts for events and tasks you're tagged in.</p>
             <button className="cal-btn primary wide" disabled={busy} onClick={() => run(enablePush)}>
               🔔 Turn on notifications
             </button>

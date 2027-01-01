@@ -70,3 +70,49 @@ test('malformed items are skipped without affecting others', () => {
     d: { ...good, recurrence: { freq: 'weekly', byDay: ['x'] } }, e: good };
   assert.deepEqual(core.dueAlerts(items, utc('2026-07-10T14:00:00Z'), 60000).map(d => d.id), ['d', 'e']);
 });
+
+// ── Task follow-ups ──
+const CHI = 'America/Chicago';
+const task = (over) => ({ type: 'task', startDate: '2026-03-05', startTime: '15:00', timeZone: CHI, nag: 'daily', ...over });
+const firesAt = (item, local) => {
+  const [d, t] = local.split(' ');
+  return core.dueAlerts({ a: item }, core.zonedToUtc(d, t, CHI), 60000);
+};
+
+test('daily and weekly follow-ups repeat until done, across DST', () => {
+  assert.equal(firesAt(task(), '2026-03-05 14:00').length, 0);
+  assert.deepEqual(firesAt(task(), '2026-03-05 15:00').map(d => d.followUp), [false]);
+  assert.deepEqual(firesAt(task(), '2026-03-09 15:00').map(d => [d.date, d.followUp]), [['2026-03-05', true]]);
+  assert.equal(firesAt(task(), '2026-03-09 16:00').length, 0);
+  assert.equal(firesAt(task({ done: { '2026-03-05': true } }), '2026-03-09 15:00').length, 0);
+  assert.equal(firesAt(task({ nag: 'weekly' }), '2026-03-09 15:00').length, 0);
+  assert.equal(firesAt(task({ nag: 'weekly' }), '2026-03-19 15:00').length, 1);
+});
+
+test('hourly follow-ups pause overnight', () => {
+  const t = task({ nag: 'hourly' });
+  assert.equal(firesAt(t, '2026-03-05 21:00').length, 1);
+  assert.equal(firesAt(t, '2026-03-05 21:30').length, 0);
+  assert.equal(firesAt(t, '2026-03-05 22:00').length, 0);
+  assert.equal(firesAt(t, '2026-03-06 06:00').length, 0);
+  assert.equal(firesAt(t, '2026-03-06 07:00').length, 1);
+  assert.equal(firesAt(task({ nag: 'hourly', startTime: '23:00' }), '2026-03-05 23:00').length, 1);
+});
+
+test('the due alert and first follow-up are one push; all-day follows up at 9 AM', () => {
+  assert.equal(firesAt(task({ alerts: [0] }), '2026-03-05 15:00').length, 1);
+  assert.equal(firesAt(task({ alerts: [1440] }), '2026-03-04 15:00').length, 1);
+  assert.equal(firesAt(task({ allDay: true, startTime: null }), '2026-03-07 09:00').length, 1);
+});
+
+test('a repeating task only follows up its newest due date', () => {
+  const t = task({ recurrence: { freq: 'weekly', byDay: [4] } });
+  assert.deepEqual(firesAt(t, '2026-03-20 15:00').map(d => d.date), ['2026-03-19']);
+  assert.equal(firesAt({ ...t, done: { '2026-03-19': true } }, '2026-03-20 15:00').length, 0);
+  assert.equal(firesAt({ ...t, exceptions: { '2026-03-19': true } }, '2026-03-20 15:00').length, 0);
+});
+
+test('older "reminder" items count as tasks; events never follow up', () => {
+  assert.equal(firesAt(task({ type: 'reminder' }), '2026-03-07 15:00').length, 1);
+  assert.equal(firesAt(task({ type: 'event' }), '2026-03-07 15:00').length, 0);
+});
