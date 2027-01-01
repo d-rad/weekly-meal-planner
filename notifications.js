@@ -6,7 +6,7 @@
 
 // Firebase console → Project settings → Cloud Messaging → Web Push certificates
 // → "Key pair". This is a PUBLIC key, safe to commit. See CALENDAR_SETUP.md.
-const PUSH_VAPID_KEY = '';
+const PUSH_VAPID_KEY = 'BFM9wpFJVEVJoflEQy9vJDnjzEeQCPaCoYNo6BtpVfkrK7JENAbZ3eyVqZo4Gd3y15W62PHM1jw2ASrd4rQj-mA';
 
 const CALENDAR_ROOT = 'mealPlanner/calendar';
 const calendarRef = (path) => firebase.database().ref(`${CALENDAR_ROOT}/${path}`);
